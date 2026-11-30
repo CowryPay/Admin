@@ -178,18 +178,18 @@ function EarnedVsHeld({ metrics, feeWallets }: { metrics: AdminMetrics; feeWalle
   return (
     <section>
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard label="Fees earned" value={formatUsd(earned)} hint="All time, settled — same as Metrics → Revenue" />
+        <StatCard label="Fees earned" value={formatUsd(earned)} hint="All time, every token, settled — same as Metrics → Revenue" />
         <StatCard
           label="In fee wallets now"
           value={formatUsd(held)}
           hint={unreadable > 0 ? `${unreadable} wallet(s) couldn't be read — total is incomplete` : "USDC, read live on-chain"}
         />
         <StatCard
-          label={cmp === -1 ? "More in wallets than earned" : "Not in fee wallets"}
+          label={cmp === -1 ? "More in wallets than earned (USDC only)" : "Earned but not in fee wallets (USDC only)"}
           value={formatUsd(cmp === -1 ? (subtractDecimalStrings(held, earned) ?? "0") : gap)}
           hint={
             cmp === 1
-              ? "Failed fee sweeps (see Sends) or money moved out"
+              ? "Expected: earned is all time and every token, wallets hold USDC still there. Failed sweeps show on Sends."
               : cmp === 0
                 ? "Everything earned is in the wallets"
                 : "Includes money not from fees, e.g. a top-up"

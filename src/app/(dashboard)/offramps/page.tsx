@@ -247,15 +247,17 @@ export default function OfframpsPage() {
   const [status, setStatus] = useState<StatusGroup>("");
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const fetcher = useCallback(() => getSends({ limit }), [limit]);
-  const { data, error, loading, reload } = useAdminQuery(fetcher, [limit]);
+  // Provider filters backend-side, so "Nomba" means the last N Nomba sends,
+  // not Nomba sends among the last N. Status is still filtered here.
+  const fetcher = useCallback(() => getSends({ limit, provider: provider || undefined }), [limit, provider]);
+  const { data, error, loading, reload } = useAdminQuery(fetcher, [limit, provider]);
 
   const rows: AdminSendDiagnostic[] = useMemo(
     () =>
       (data?.sends ?? []).filter(
-        (s) => (!provider || s.provider === provider) && (!status || statusGroup(s.state) === status),
+        (s) => !status || statusGroup(s.state) === status,
       ),
-    [data, provider, status],
+    [data, status],
   );
   // The receipt columns only appear once the list endpoint returns them.
   const hasReceiptFields = (data?.sends ?? []).some((s) => s.recipient !== undefined);
@@ -273,7 +275,7 @@ export default function OfframpsPage() {
       <Card>
         <CardHeader
           title="Recent off-ramps"
-          hint={`Newest first · filters apply to the last ${limit} sends`}
+          hint={`Newest first · last ${limit}${provider ? ` ${providerLabel(provider)}` : ""} sends · status filters within those`}
           action={
             <FilterButtons
               label="How many"

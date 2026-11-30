@@ -17,3 +17,6 @@ yarn-error.log*
 .vercel
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated liquidity spreadsheets — live balances, not for the repo.
+exports/

@@ -325,10 +325,15 @@ export function getMetricsTimeseries(days: number): Promise<{ days: number; time
   return adminFetch<{ days: number; timeseries: AdminMetricsDay[] }>(`/admin/metrics/timeseries?days=${days}`);
 }
 
-/** `limit` defaults to 20 backend-side and is capped there at 100. */
-export function getSends(params: { chain?: string; limit?: number }): Promise<{ sends: AdminSendDiagnostic[] }> {
+/** `limit` defaults to 20 backend-side and is capped there at 100. `provider` filters backend-side (e.g. "nomba"). */
+export function getSends(params: {
+  chain?: string;
+  provider?: string;
+  limit?: number;
+}): Promise<{ sends: AdminSendDiagnostic[] }> {
   const query = new URLSearchParams();
   if (params.chain) query.set("chain", params.chain);
+  if (params.provider) query.set("provider", params.provider);
   if (params.limit) query.set("limit", String(params.limit));
   const qs = query.toString();
   return adminFetch<{ sends: AdminSendDiagnostic[] }>(`/admin/sends${qs ? `?${qs}` : ""}`);
@@ -530,12 +535,38 @@ export function markDepositCompanyFunding(id: string, actor: string, note: strin
 }
 
 /**
+ * What the refund actually did. The endpoint answers 200 whether or not money
+ * went out, so callers must read `status`:
+ * - REFUNDED: money sent.
+ * - REFUND_INITIATED: Nomba is still processing it (`detail` says why).
+ * - UNMATCHED: the transfer failed and nothing was sent; the deposit is
+ *   still in the refund queue (`detail` says why).
+ */
+export interface DepositRefundResult {
+  status: "REFUNDED" | "REFUND_INITIATED" | "UNMATCHED";
+  detail?: string | null;
+}
+
+/**
  * Sends an UNMATCHED deposit back to the account it came from, through Nomba.
  * Real money leaves the float. Fixed reference per deposit backend-side, so a
  * retry can't pay twice. Needs the full admin key.
+ *
+ * `note` is sent even though the backend only records `actor` today; saving
+ * the note is being added backend-side.
  */
-export function refundDeposit(id: string, actor: string, note?: string): Promise<unknown> {
-  return adminPost(`/admin/onramp/deposits/${id}/refund`, note ? { actor, note } : { actor });
+export async function refundDeposit(id: string, actor: string, note?: string): Promise<DepositRefundResult> {
+  const path = `/admin/onramp/deposits/${id}/refund`;
+  const raw = await adminPost<unknown>(path, note ? { actor, note } : { actor });
+  const body = raw as Partial<DepositRefundResult> | null;
+  if (
+    !body ||
+    typeof body !== "object" ||
+    (body.status !== "REFUNDED" && body.status !== "REFUND_INITIATED" && body.status !== "UNMATCHED")
+  ) {
+    throw new AdminShapeError(path, describeShape(raw));
+  }
+  return body as DepositRefundResult;
 }
 
 /**
@@ -543,9 +574,8 @@ export function refundDeposit(id: string, actor: string, note?: string): Promise
  * transaction list (money in and out, including transfers made by hand in
  * Nomba's dashboard), each labelled with what it matches on our side.
  *
- * Built against the agreed request shape ahead of the backend shipping it;
- * a 404 means it isn't deployed yet. Validated so a different shape reads as
- * "unexpected shape" rather than crashing the page.
+ * Validated so a different shape reads as "unexpected shape" rather than
+ * crashing the page.
  */
 export type NombaTxMatch = "nomba_payout" | "onramp_deposit" | "onramp_refund";
 

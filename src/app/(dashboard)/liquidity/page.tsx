@@ -8,13 +8,13 @@ import { TrendLines } from "@/components/charts/TrendLines";
 import { useAdminQuery } from "@/hooks/useAdminQuery";
 import {
   AdminAuthError,
-  AdminEndpointMissingError,
   getLiquidityRevenue,
   getNombaTransactions,
   type NombaTransaction,
   getOnrampDeposits,
   markDepositCompanyFunding,
   refundDeposit,
+  type DepositRefundResult,
   type LiquiditySnapshot,
   type OnrampDeposit,
 } from "@/lib/adminApi";
@@ -179,7 +179,8 @@ function ConfirmDepositAction({
   deposit: OnrampDeposit;
   action: DepositAction;
   onClose: () => void;
-  onDone: () => void;
+  /** `refund` is set for refunds that sent money or are still processing — never for a failed one. */
+  onDone: (refund?: DepositRefundResult) => void;
 }) {
   const [actor, setActor] = useState(() => {
     try {
@@ -205,9 +206,20 @@ function ConfirmDepositAction({
       // Only a convenience — the action still goes through without it.
     }
     try {
-      if (isRefund) await refundDeposit(deposit.id, actor.trim(), note.trim() || undefined);
-      else await markDepositCompanyFunding(deposit.id, actor.trim(), note.trim());
-      onDone();
+      if (isRefund) {
+        const result = await refundDeposit(deposit.id, actor.trim(), note.trim() || undefined);
+        if (result.status === "UNMATCHED") {
+          // 200, but the transfer failed: nothing left the float and the
+          // payment is still waiting. Stay open so it can be retried.
+          setFailure(`The refund didn't go out — nothing was sent.${result.detail ? ` ${result.detail}` : ""}`);
+          setBusy(false);
+          return;
+        }
+        onDone(result);
+      } else {
+        await markDepositCompanyFunding(deposit.id, actor.trim(), note.trim());
+        onDone();
+      }
     } catch (err) {
       setFailure(
         err instanceof AdminAuthError
@@ -318,7 +330,7 @@ function UnmatchedDeposits({
 }) {
   const deposits = data?.deposits ?? [];
   const [pending, setPending] = useState<{ deposit: OnrampDeposit; action: DepositAction } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ tone: "good" | "warning"; text: string } | null>(null);
 
   return (
     <Card>
@@ -327,7 +339,15 @@ function UnmatchedDeposits({
         hint="Naira that arrived but couldn't be matched to an order. A customer can claim it with their Session ID; otherwise refund it, or mark our own top-ups as company funding."
       />
       {notice ? (
-        <p className="mb-3 rounded-lg border border-status-good/30 bg-status-good/5 p-3 text-xs text-status-good">{notice}</p>
+        <p
+          className={`mb-3 rounded-lg border p-3 text-xs ${
+            notice.tone === "good"
+              ? "border-status-good/30 bg-status-good/5 text-status-good"
+              : "border-status-warning/30 bg-status-warning/5 text-status-warning"
+          }`}
+        >
+          {notice.text}
+        </p>
       ) : null}
       {error ? (
         <ErrorState error={error} onRetry={reload} />
@@ -391,12 +411,17 @@ function UnmatchedDeposits({
           deposit={pending.deposit}
           action={pending.action}
           onClose={() => setPending(null)}
-          onDone={() => {
+          onDone={(refund) => {
             const amount = ngn(toChartValue(pending.deposit.amount));
             setNotice(
-              pending.action === "refund"
-                ? `Refund of ${amount} started. It's no longer in this list.`
-                : `${amount} marked as company funding.`,
+              !refund
+                ? { tone: "good", text: `${amount} marked as company funding.` }
+                : refund.status === "REFUNDED"
+                  ? { tone: "good", text: `Refunded ${amount}. It's no longer in this list.` }
+                  : {
+                      tone: "warning",
+                      text: `Refund of ${amount} is still processing at Nomba.${refund.detail ? ` ${refund.detail}` : ""}`,
+                    },
             );
             setPending(null);
             reload();
@@ -450,9 +475,7 @@ function FloatMovements({ days }: { days: number }) {
         }
       />
 
-      {error instanceof AdminEndpointMissingError ? (
-        <EmptyState label="Waiting on GET /admin/nomba/transactions — this fills in once the backend ships it." />
-      ) : error ? (
+      {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : loading ? (
         <ChartSkeleton height={160} />
