@@ -697,3 +697,77 @@ export interface AdminSendTransition {
 export function getSendDetail(id: string): Promise<{ send: AdminSend; transitions: AdminSendTransition[] }> {
   return adminFetch<{ send: AdminSend; transitions: AdminSendTransition[] }>(`/admin/sends/${encodeURIComponent(id)}`);
 }
+
+// ---------------------------------------------------------------------------
+// Company inventory withdrawals — /admin/company-liquidity/*
+// ---------------------------------------------------------------------------
+
+/**
+ * An approved place inventory can be withdrawn to. The list comes from the
+ * backend's COMPANY_WITHDRAW_DESTINATIONS config; the dashboard can only pick
+ * one by id, never type an address.
+ */
+export interface WithdrawDestination {
+  id: string;
+  chain: string;
+  address: string;
+  label: string;
+}
+
+/**
+ * PENDING: debited, send in progress. BROADCAST: EVM tx sent, waiting for the
+ * receipt. CONFIRMED: landed. FAILED: never sent (or reverted), inventory put
+ * back. NEEDS_REVIEW: may have sent; inventory NOT put back, check the chain.
+ */
+export type CompanyWithdrawalStatus = "PENDING" | "BROADCAST" | "CONFIRMED" | "FAILED" | "NEEDS_REVIEW";
+
+/** Mirrors CompanyWithdrawal in the backend's domain/companyLedger/withdraw.ts. */
+export interface CompanyWithdrawal {
+  id: string;
+  requestId: string;
+  chain: string;
+  tokenSymbol: string;
+  amount: string;
+  destinationId: string;
+  destinationLabel: string;
+  toAddress: string;
+  actor: string;
+  note: string;
+  status: CompanyWithdrawalStatus;
+  txHash: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Needs the full admin key. A 500 means the backend's destination config is malformed (the message says how). */
+export function getWithdrawDestinations(): Promise<{ destinations: WithdrawDestination[] }> {
+  return adminFetch<{ destinations: WithdrawDestination[] }>("/admin/company-liquidity/withdraw-destinations");
+}
+
+/**
+ * Sends real stablecoin out of the company liquidity wallet. `requestId` must
+ * stay the same if the request is retried: the backend returns the first
+ * result instead of sending twice. Needs the full admin key.
+ */
+export async function withdrawCompanyInventory(input: {
+  requestId: string;
+  destinationId: string;
+  tokenSymbol: string;
+  amount: string;
+  actor: string;
+  note: string;
+}): Promise<CompanyWithdrawal> {
+  const path = "/admin/company-liquidity/withdraw";
+  const raw = await adminPost<unknown>(path, input);
+  const body = raw as { withdrawal?: Partial<CompanyWithdrawal> } | null;
+  if (!body || typeof body !== "object" || !body.withdrawal || typeof body.withdrawal.status !== "string") {
+    throw new AdminShapeError(path, describeShape(raw));
+  }
+  return body.withdrawal as CompanyWithdrawal;
+}
+
+/** Newest first. Also nudges the backend to confirm any EVM withdrawal still waiting on a receipt. */
+export function getCompanyWithdrawals(limit = 50): Promise<{ withdrawals: CompanyWithdrawal[] }> {
+  return adminFetch<{ withdrawals: CompanyWithdrawal[] }>(`/admin/company-liquidity/withdrawals?limit=${limit}`);
+}

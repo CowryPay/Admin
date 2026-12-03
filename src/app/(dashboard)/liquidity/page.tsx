@@ -19,6 +19,7 @@ import {
   type OnrampDeposit,
 } from "@/lib/adminApi";
 import { formatUsd, toChartValue } from "@/lib/decimal";
+import { WithdrawDialog, WithdrawalHistory } from "@/components/InventoryWithdraw";
 
 /*
  * Own liquidity: CowryPay as the counterparty.
@@ -97,13 +98,23 @@ function FloatCard({ snapshot }: { snapshot: LiquiditySnapshot }) {
   );
 }
 
-function InventoryCard({ snapshot }: { snapshot: LiquiditySnapshot }) {
+function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; onWithdraw: () => void }) {
   const rows = snapshot.companyInventory;
   return (
     <Card>
       <CardHeader
         title="Company stablecoin inventory"
         hint={`What on-ramps sell from. Low alert below ${formatUsd(String(snapshot.thresholds.inventoryLowUsd))} per chain.`}
+        action={
+          <button
+            type="button"
+            onClick={onWithdraw}
+            disabled={rows.length === 0}
+            className="rounded-lg border border-cowry-border px-2.5 py-1 text-xs font-medium text-white transition hover:border-cowry-green hover:text-cowry-green disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Withdraw
+          </button>
+        }
       />
       {rows.length === 0 ? (
         <EmptyState label="No inventory recorded yet" />
@@ -553,6 +564,9 @@ export default function LiquidityPage() {
   const unmatchedFetcher = useCallback(() => getOnrampDeposits("UNMATCHED"), []);
   const unmatched = useAdminQuery(unmatchedFetcher, []);
 
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawRefresh, setWithdrawRefresh] = useState(0);
+
   const totalInventory = data
     ? data.companyInventory.reduce((sum, r) => sum + toChartValue(r.availableBalance), 0)
     : null;
@@ -645,7 +659,7 @@ export default function LiquidityPage() {
         <>
           <div className="grid gap-4 lg:grid-cols-2">
             <FloatCard snapshot={data} />
-            <InventoryCard snapshot={data} />
+            <InventoryCard snapshot={data} onWithdraw={() => setWithdrawing(true)} />
           </div>
 
           {lr ? (
@@ -687,6 +701,20 @@ export default function LiquidityPage() {
             </>
           ) : null}
         </>
+      ) : null}
+
+      <WithdrawalHistory refreshKey={withdrawRefresh} />
+
+      {withdrawing && data ? (
+        <WithdrawDialog
+          snapshot={data}
+          onClose={() => setWithdrawing(false)}
+          onDone={() => {
+            // Inventory just changed: refresh the figures and the history.
+            reload();
+            setWithdrawRefresh((n) => n + 1);
+          }}
+        />
       ) : null}
 
       <FloatMovements days={Math.min(days, 90)} />
