@@ -38,6 +38,13 @@ function ledgerUsdcFor(overview: AdminOverview | null, chain: string): string | 
   return row?.totalAvailable ?? null;
 }
 
+/** A wallet's token balances, USDC first, then the rest alphabetically. */
+function tokenEntries(wallet: TreasuryWalletBalance): [string, string][] {
+  return Object.entries(wallet.tokens ?? {}).sort(([a], [b]) =>
+    a === "USDC" ? -1 : b === "USDC" ? 1 : a.localeCompare(b),
+  );
+}
+
 function isZero(amount: string): boolean {
   return compareDecimalStrings(amount, "0") === 0;
 }
@@ -122,11 +129,20 @@ function WalletCard({
         // min-w-0 on each cell is what actually contains the long numbers —
         // without it a grid item refuses to shrink below its content.
         <dl className="grid grid-cols-2 gap-3">
-          <div className="min-w-0 rounded-xl border border-cowry-border bg-cowry-dark/50 p-3">
-            <dt className="text-xs text-cowry-muted">USDC on chain</dt>
-            {/* Decimal string from the backend, rendered as-is. */}
-            <Figure value={wallet.usdc ?? "—"} />
-          </div>
+          {tokenEntries(wallet).length === 0 ? (
+            <div className="min-w-0 rounded-xl border border-cowry-border bg-cowry-dark/50 p-3">
+              <dt className="text-xs text-cowry-muted">Stablecoins on chain</dt>
+              <Figure value="—" />
+            </div>
+          ) : (
+            tokenEntries(wallet).map(([symbol, amount]) => (
+              <div key={symbol} className="min-w-0 rounded-xl border border-cowry-border bg-cowry-dark/50 p-3">
+                <dt className="text-xs text-cowry-muted">{symbol} on chain</dt>
+                {/* Decimal string from the backend, rendered as-is. */}
+                <Figure value={amount} />
+              </div>
+            ))
+          )}
 
           {wallet.native ? (
             <div className="min-w-0 rounded-xl border border-cowry-border bg-cowry-dark/50 p-3">
@@ -164,13 +180,15 @@ function WalletCard({
  * Every settled send's fee (Nomba included) is swept on-chain to these
  * wallets, so in a clean world the two match. A gap means fees whose sweep
  * failed (flagged on the Sends page) or money moved out of the fee wallets.
- * Only USDC is read on-chain here, so a fee taken in another token (e.g.
- * USDT0 on Stellar) shows up as part of the gap.
+ * Every stablecoin the backend reads on-chain (USDC, USDT, …) is counted, so
+ * the two sides cover the same tokens.
  */
 function EarnedVsHeld({ metrics, feeWallets }: { metrics: AdminMetrics; feeWallets: TreasuryWalletBalance[] }) {
   const earned = metrics.revenue.totalFeesUsdc;
-  const readable = feeWallets.filter((w) => w.usdc !== null);
-  const held = sumDecimalStrings(...readable.map((w) => w.usdc as string));
+  // Every stablecoin in the fee wallets (USDC, USDT, …), since "earned" counts
+  // fees in every token too.
+  const readable = feeWallets.filter((w) => w.tokens !== null);
+  const held = sumDecimalStrings(...readable.flatMap((w) => Object.values(w.tokens ?? {})));
   const gap = subtractDecimalStrings(earned, held) ?? "0";
   const unreadable = feeWallets.length - readable.length;
   const cmp = compareDecimalStrings(gap, "0");
@@ -182,14 +200,14 @@ function EarnedVsHeld({ metrics, feeWallets }: { metrics: AdminMetrics; feeWalle
         <StatCard
           label="In fee wallets now"
           value={formatUsd(held)}
-          hint={unreadable > 0 ? `${unreadable} wallet(s) couldn't be read — total is incomplete` : "USDC, read live on-chain"}
+          hint={unreadable > 0 ? `${unreadable} wallet(s) couldn't be read — total is incomplete` : "All stablecoins, read live on-chain"}
         />
         <StatCard
-          label={cmp === -1 ? "More in wallets than earned (USDC only)" : "Earned but not in fee wallets (USDC only)"}
+          label={cmp === -1 ? "More in wallets than earned" : "Earned but not in fee wallets"}
           value={formatUsd(cmp === -1 ? (subtractDecimalStrings(held, earned) ?? "0") : gap)}
           hint={
             cmp === 1
-              ? "Expected: earned is all time and every token, wallets hold USDC still there. Failed sweeps show on Sends."
+              ? "Fees whose sweep failed (see Sends) or money moved out of the fee wallets."
               : cmp === 0
                 ? "Everything earned is in the wallets"
                 : "Includes money not from fees, e.g. a top-up"

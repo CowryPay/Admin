@@ -159,8 +159,13 @@ export interface AdminSendDiagnostic {
 export interface TreasuryWalletBalance {
   chain: string;
   address: string | null;
-  /** USDC balance as a decimal string. Null when the read failed. */
-  usdc: string | null;
+  /**
+   * Stablecoin balances keyed by symbol ("USDC", "USDT", …), decimal strings.
+   * Only the tokens configured for that chain appear. Null when the read failed.
+   * The backend renamed this from a single `usdc` field when USDT support
+   * landed; getTreasury() maps the old shape onto this one.
+   */
+  tokens: Record<string, string> | null;
   /** Gas balance. Null for fee-treasury wallets, which don't pay gas. */
   native: { symbol: string; amount: string } | null;
   error: string | null;
@@ -395,8 +400,32 @@ export async function getTreasury(): Promise<TreasurySnapshot> {
   }
 
   return {
-    feeTreasury: snapshot.feeTreasury as TreasuryWalletBalance[],
-    operational: snapshot.operational as TreasuryWalletBalance[],
+    feeTreasury: snapshot.feeTreasury.map(normalizeWallet),
+    operational: snapshot.operational.map(normalizeWallet),
+  };
+}
+
+/**
+ * Accepts the current wallet shape (`tokens`) and the older one (`usdc`), and
+ * drops any token value that isn't a string, so one odd field renders as
+ * missing instead of crashing the page.
+ */
+function normalizeWallet(raw: unknown): TreasuryWalletBalance {
+  const w = (raw ?? {}) as Partial<TreasuryWalletBalance> & { usdc?: unknown };
+  let tokens: Record<string, string> | null = null;
+  if (w.tokens && typeof w.tokens === "object") {
+    tokens = Object.fromEntries(
+      Object.entries(w.tokens).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+  } else if (typeof w.usdc === "string") {
+    tokens = { USDC: w.usdc };
+  }
+  return {
+    chain: typeof w.chain === "string" ? w.chain : "unknown",
+    address: typeof w.address === "string" ? w.address : null,
+    tokens,
+    native: w.native && typeof w.native.amount === "string" ? w.native : null,
+    error: typeof w.error === "string" ? w.error : null,
   };
 }
 

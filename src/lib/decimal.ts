@@ -13,6 +13,9 @@
 
 /** Splits "123.4500" into sign, integer digits, and fraction digits. */
 function parseDecimal(value: string): { negative: boolean; intPart: string; fracPart: string } | null {
+  // Typed as string, but values come straight from JSON: a field the backend
+  // renamed or dropped arrives as undefined and must not crash the page.
+  if (typeof value !== "string") return null;
   const trimmed = value.trim();
   const match = /^(-?)(\d*)(?:\.(\d*))?$/.exec(trimmed);
   if (!match || (!match[2] && !match[3])) return null;
@@ -125,7 +128,7 @@ export function sumDecimalStrings(...values: string[]): string {
  */
 export function formatUsd(value: string): string {
   const parsed = parseDecimal(value);
-  if (!parsed) return value;
+  if (!parsed) return typeof value === "string" ? value : "—";
 
   const scale = parsed.fracPart.length;
   const digits = parsed.intPart + parsed.fracPart;
