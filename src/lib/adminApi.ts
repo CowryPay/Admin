@@ -1,4 +1,5 @@
 import { getAdminKey } from "./adminKey";
+import { isResultStatus, type CompanyWithdrawResult } from "./companyWithdraw";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL!;
 
@@ -474,6 +475,8 @@ export interface NombaLiquidityRevenueDay {
   offrampFeesUsdc: string;
   onrampVolumeUsdc: string;
   onrampFeesUsdc: string;
+  /** Naira margin on stock-filled on-ramps credited that day. Absent until the backend ships it. */
+  onrampMarginNgn?: string;
 }
 
 export interface NombaLiquidityRevenue {
@@ -482,6 +485,13 @@ export interface NombaLiquidityRevenue {
   /** Fees on CREDITED on-ramp orders. */
   onrampFeesUsdc: string;
   totalFeesUsdc: string;
+  /**
+   * Naira we earn on top of Centiiv's price on on-ramps filled from our own
+   * stock: sum of onramp_orders.margin_ngn for CREDITED orders. Kept apart from
+   * the fees because it's naira, not USDC. Older orders count as 0. Absent
+   * until the backend ships it.
+   */
+  onrampMarginNgn?: string;
   /** One row per UTC day, oldest first, zero-filled. */
   daily: NombaLiquidityRevenueDay[];
 }
@@ -539,7 +549,12 @@ export async function getLiquidityRevenue(days: number): Promise<LiquidityRevenu
     throw new AdminShapeError(path, describeShape(raw));
   }
   const lr = body.liquidityRevenue as Partial<NombaLiquidityRevenue> | undefined;
-  if (lr !== undefined && (typeof lr?.totalFeesUsdc !== "string" || !Array.isArray(lr.daily))) {
+  if (
+    lr !== undefined &&
+    (typeof lr?.totalFeesUsdc !== "string" ||
+      !Array.isArray(lr.daily) ||
+      (lr.onrampMarginNgn !== undefined && typeof lr.onrampMarginNgn !== "string"))
+  ) {
     throw new AdminShapeError(`${path} (liquidityRevenue)`, describeShape(lr));
   }
   return body as LiquidityRevenue;
@@ -702,72 +717,116 @@ export function getSendDetail(id: string): Promise<{ send: AdminSend; transition
 // Company inventory withdrawals — /admin/company-liquidity/*
 // ---------------------------------------------------------------------------
 
-/**
- * An approved place inventory can be withdrawn to. The list comes from the
- * backend's COMPANY_WITHDRAW_DESTINATIONS config; the dashboard can only pick
- * one by id, never type an address.
- */
-export interface WithdrawDestination {
-  id: string;
-  chain: string;
-  address: string;
-  label: string;
-}
+export type { CompanyWithdrawResult, CompanyWithdrawStatus } from "./companyWithdraw";
 
-/**
- * PENDING: debited, send in progress. BROADCAST: EVM tx sent, waiting for the
- * receipt. CONFIRMED: landed. FAILED: never sent (or reverted), inventory put
- * back. NEEDS_REVIEW: may have sent; inventory NOT put back, check the chain.
- */
-export type CompanyWithdrawalStatus = "PENDING" | "BROADCAST" | "CONFIRMED" | "FAILED" | "NEEDS_REVIEW";
-
-/** Mirrors CompanyWithdrawal in the backend's domain/companyLedger/withdraw.ts. */
-export interface CompanyWithdrawal {
-  id: string;
-  requestId: string;
+/** Mirrors CompanyWithdrawSchema in the backend's routes/admin.ts. */
+export interface CompanyWithdrawInput {
   chain: string;
   tokenSymbol: string;
   amount: string;
-  destinationId: string;
-  destinationLabel: string;
   toAddress: string;
+  /** Stellar only. */
+  memo?: string;
+  /** Unique, 4–64 characters. Reusing one is refused (409), so a double send is impossible. */
+  reference: string;
   actor: string;
   note: string;
-  status: CompanyWithdrawalStatus;
-  txHash: string | null;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** Needs the full admin key. A 500 means the backend's destination config is malformed (the message says how). */
-export function getWithdrawDestinations(): Promise<{ destinations: WithdrawDestination[] }> {
-  return adminFetch<{ destinations: WithdrawDestination[] }>("/admin/company-liquidity/withdraw-destinations");
+  /** Company withdraw PIN. Sent once in the body, never stored or put in a URL. */
+  pin: string;
 }
 
 /**
- * Sends real stablecoin out of the company liquidity wallet. `requestId` must
- * stay the same if the request is retried: the backend returns the first
- * result instead of sending twice. Needs the full admin key.
+ * A refusal before anything was sent: 400 validation, 403 wrong PIN, 409
+ * reused reference, 423 locked after too many wrong PINs.
  */
-export async function withdrawCompanyInventory(input: {
-  requestId: string;
-  destinationId: string;
+export class CompanyWithdrawRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+  ) {
+    super(message);
+    this.name = "CompanyWithdrawRefusedError";
+  }
+}
+
+/**
+ * Sends real stablecoin from a company wallet. Unlike adminPost, a 502 here is
+ * an answer, not an error: it carries a FAILED result (nothing sent, stock put
+ * back). So 200/202/502 with a result body resolve; anything else throws.
+ */
+export async function withdrawCompanyInventory(input: CompanyWithdrawInput): Promise<CompanyWithdrawResult> {
+  const path = "/admin/company-liquidity/withdraw";
+  const adminKey = getAdminKey();
+  if (!adminKey) throw new AdminAuthError("no admin key");
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
+      body: JSON.stringify(input),
+      cache: "no-store",
+    });
+  } catch (err) {
+    throw new CompanyWithdrawUnclearError(`No answer from the backend (${err instanceof Error ? err.message : String(err)}).`);
+  }
+
+  if (res.status === 401) throw new AdminAuthError();
+  if (res.status === 404) throw new AdminEndpointMissingError(`${path} is not available on this backend yet`);
+  const body = (await res.json().catch(() => null)) as (Partial<CompanyWithdrawResult> & { error?: string }) | null;
+
+  if (isResultStatus(res.status) && body && typeof body.status === "string") {
+    return body as CompanyWithdrawResult;
+  }
+  if (res.status === 502 || res.status === 503) {
+    // A gateway error without a result body: the backend may still have sent.
+    throw new CompanyWithdrawUnclearError(`The backend answered ${res.status} without a result.`);
+  }
+  throw new CompanyWithdrawRefusedError(body?.error ?? `${path} failed (${res.status})`, res.status);
+}
+
+/**
+ * The request may have reached the backend but no result came back (network
+ * error or a gateway 502). The withdrawal may or may not have gone out.
+ * Retrying with the SAME reference is safe: the backend refuses a reused one.
+ */
+export class CompanyWithdrawUnclearError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CompanyWithdrawUnclearError";
+  }
+}
+
+/**
+ * One past withdrawal, as GET /admin/company-liquidity/withdrawals is asked to
+ * return it (issue #8): the `withdraw:` ledger debits, with their reversals.
+ */
+export interface CompanyWithdrawalRecord {
+  reference: string;
+  chain: string;
   tokenSymbol: string;
   amount: string;
-  actor: string;
-  note: string;
-}): Promise<CompanyWithdrawal> {
-  const path = "/admin/company-liquidity/withdraw";
-  const raw = await adminPost<unknown>(path, input);
-  const body = raw as { withdrawal?: Partial<CompanyWithdrawal> } | null;
-  if (!body || typeof body !== "object" || !body.withdrawal || typeof body.withdrawal.status !== "string") {
+  toAddress: string | null;
+  memo?: string | null;
+  /**
+   * CONFIRMED / BROADCAST / UNKNOWN / FAILED from the send, or REVERSED when a
+   * company_withdrawal_reversed entry put the stock back. Shown as-is if the
+   * backend sends something else.
+   */
+  status: string;
+  txHash: string | null;
+  actor?: string | null;
+  note?: string | null;
+  createdAt: string;
+}
+
+/** Newest first. A 404 (not deployed yet) is thrown as AdminEndpointMissingError. */
+export async function getCompanyWithdrawals(limit = 50): Promise<{ withdrawals: CompanyWithdrawalRecord[] }> {
+  const path = "/admin/company-liquidity/withdrawals";
+  const raw = await adminFetch<unknown>(`${path}?limit=${limit}`);
+  const body = raw as { withdrawals?: unknown } | null;
+  if (!body || typeof body !== "object" || !Array.isArray(body.withdrawals)) {
     throw new AdminShapeError(path, describeShape(raw));
   }
-  return body.withdrawal as CompanyWithdrawal;
-}
-
-/** Newest first. Also nudges the backend to confirm any EVM withdrawal still waiting on a receipt. */
-export function getCompanyWithdrawals(limit = 50): Promise<{ withdrawals: CompanyWithdrawal[] }> {
-  return adminFetch<{ withdrawals: CompanyWithdrawal[] }>(`/admin/company-liquidity/withdrawals?limit=${limit}`);
+  return body as { withdrawals: CompanyWithdrawalRecord[] };
 }

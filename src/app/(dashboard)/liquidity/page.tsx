@@ -98,23 +98,15 @@ function FloatCard({ snapshot }: { snapshot: LiquiditySnapshot }) {
   );
 }
 
-function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; onWithdraw: () => void }) {
+type InventoryRow = LiquiditySnapshot["companyInventory"][number];
+
+function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; onWithdraw: (row: InventoryRow) => void }) {
   const rows = snapshot.companyInventory;
   return (
     <Card>
       <CardHeader
         title="Company stablecoin inventory"
         hint={`What on-ramps sell from. Low alert below ${formatUsd(String(snapshot.thresholds.inventoryLowUsd))} per chain.`}
-        action={
-          <button
-            type="button"
-            onClick={onWithdraw}
-            disabled={rows.length === 0}
-            className="rounded-lg border border-cowry-border px-2.5 py-1 text-xs font-medium text-white transition hover:border-cowry-green hover:text-cowry-green disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Withdraw
-          </button>
-        }
       />
       {rows.length === 0 ? (
         <EmptyState label="No inventory recorded yet" />
@@ -128,6 +120,9 @@ function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; 
                 <Th align="right">Available</Th>
                 <Th align="right">Reserved</Th>
                 <Th align="right">Buffer in user pool</Th>
+                <Th align="right">
+                  <span className="sr-only">Action</span>
+                </Th>
               </tr>
             </thead>
             <tbody>
@@ -145,6 +140,17 @@ function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; 
                     </Td>
                     <Td align="right" numeric className="text-cowry-muted">
                       {formatUsd(r.bufferInUserPool)}
+                    </Td>
+                    <Td align="right">
+                      <button
+                        type="button"
+                        onClick={() => onWithdraw(r)}
+                        disabled={toChartValue(r.availableBalance) <= 0}
+                        aria-label={`Withdraw ${r.tokenSymbol} on ${r.chain}`}
+                        className="rounded-lg border border-cowry-border px-2 py-1 text-xs font-medium text-white transition hover:border-cowry-green hover:text-cowry-green disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Withdraw
+                      </button>
                     </Td>
                   </tr>
                 );
@@ -564,7 +570,7 @@ export default function LiquidityPage() {
   const unmatchedFetcher = useCallback(() => getOnrampDeposits("UNMATCHED"), []);
   const unmatched = useAdminQuery(unmatchedFetcher, []);
 
-  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawing, setWithdrawing] = useState<InventoryRow | null>(null);
   const [withdrawRefresh, setWithdrawRefresh] = useState(0);
 
   const totalInventory = data
@@ -601,11 +607,11 @@ export default function LiquidityPage() {
 
       {error ? <ErrorState error={error} onRetry={reload} /> : null}
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Nomba revenue"
           value={lr ? formatUsd(lr.totalFeesUsdc) : "—"}
-          hint={`Off-ramp + on-ramp fees, last ${days} days`}
+          hint={`Off-ramp + on-ramp fees in USDC, last ${days} days. Margin is separate.`}
         />
         <StatCard
           label="Off-ramp fees"
@@ -616,6 +622,15 @@ export default function LiquidityPage() {
           label="On-ramp fees"
           value={lr ? formatUsd(lr.onrampFeesUsdc) : "—"}
           hint="Naira in, stablecoin out"
+        />
+        <StatCard
+          label="On-ramp margin (₦)"
+          value={lr?.onrampMarginNgn !== undefined ? ngn(toChartValue(lr.onrampMarginNgn)) : "—"}
+          hint={
+            lr && lr.onrampMarginNgn === undefined
+              ? "Not reported by this backend yet"
+              : "Our naira on top of Centiiv's price, on orders filled from our stock. Older orders count as 0."
+          }
         />
       </div>
 
@@ -659,7 +674,7 @@ export default function LiquidityPage() {
         <>
           <div className="grid gap-4 lg:grid-cols-2">
             <FloatCard snapshot={data} />
-            <InventoryCard snapshot={data} onWithdraw={() => setWithdrawing(true)} />
+            <InventoryCard snapshot={data} onWithdraw={setWithdrawing} />
           </div>
 
           {lr ? (
@@ -681,6 +696,20 @@ export default function LiquidityPage() {
                   ]}
                 />
               </Card>
+              {lr.onrampMarginNgn !== undefined ? (
+                <Card>
+                  <CardHeader title="On-ramp margin per day" hint="Naira, by the day the order was credited" />
+                  <TrendLines
+                    emptyLabel="No on-ramp margin in this window"
+                    data={lr.daily.map((d) => ({
+                      label: d.date.slice(5),
+                      margin: toChartValue(d.onrampMarginNgn ?? "0"),
+                      marginDisplay: ngn(toChartValue(d.onrampMarginNgn ?? "0")),
+                    }))}
+                    series={[{ key: "margin", displayKey: "marginDisplay", name: "On-ramp margin" }]}
+                  />
+                </Card>
+              ) : null}
               <Card>
                 <CardHeader title="Nomba volume per day" hint="USD — stablecoin sold to us (off-ramp) and bought from us (on-ramp)" />
                 <TrendLines
@@ -705,10 +734,10 @@ export default function LiquidityPage() {
 
       <WithdrawalHistory refreshKey={withdrawRefresh} />
 
-      {withdrawing && data ? (
+      {withdrawing ? (
         <WithdrawDialog
-          snapshot={data}
-          onClose={() => setWithdrawing(false)}
+          row={withdrawing}
+          onClose={() => setWithdrawing(null)}
           onDone={() => {
             // Inventory just changed: refresh the figures and the history.
             reload();
