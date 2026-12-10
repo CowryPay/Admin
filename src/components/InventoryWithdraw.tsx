@@ -328,6 +328,11 @@ export function WithdrawDialog({
               </Row>
               <Row label="Reason">{note.trim()}</Row>
             </dl>
+            {amountErr ? (
+              <p className="mt-2 text-xs text-status-critical">
+                {amountErr} The balance changed since you reviewed. Go back and fix the amount.
+              </p>
+            ) : null}
 
             <label className="mt-4 block text-xs font-medium text-cowry-muted">
               Company withdraw PIN
@@ -426,7 +431,7 @@ export function WithdrawDialog({
                 <button
                   type="button"
                   onClick={send}
-                  disabled={busy || pin === ""}
+                  disabled={busy || pin === "" || amountErr !== null}
                   className="rounded-lg bg-status-critical px-3 py-1.5 text-sm font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {busy ? "Sending…" : `Withdraw ${amount} ${tokenSymbol}`}
