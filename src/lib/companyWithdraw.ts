@@ -130,6 +130,17 @@ export function outcomeFor(result: CompanyWithdrawResult): WithdrawOutcome {
         text: `Nothing left the wallet and the stock was put back.${result.detail ? ` ${result.detail}` : ""} It's safe to try again with a new reference.`,
         canRetryWithNewReference: true,
       };
+    default: {
+      // A status this page doesn't know (a newer backend, or a bad body): never
+      // render nothing, and never offer a retry when we can't tell what happened.
+      const raw = String((result as { status: unknown }).status);
+      return {
+        tone: "warning",
+        title: `Unrecognised status: ${raw}`,
+        text: "This page doesn't know what that status means, so it may or may not have been sent. Check the chain and the history below before doing anything else.",
+        canRetryWithNewReference: false,
+      };
+    }
   }
 }
 

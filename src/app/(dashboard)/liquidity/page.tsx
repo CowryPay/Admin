@@ -20,6 +20,7 @@ import {
 } from "@/lib/adminApi";
 import { formatUsd, toChartValue } from "@/lib/decimal";
 import { WithdrawDialog, WithdrawalHistory } from "@/components/InventoryWithdraw";
+import { maxWithdrawable } from "@/lib/companyWithdraw";
 
 /*
  * Own liquidity: CowryPay as the counterparty.
@@ -145,7 +146,8 @@ function InventoryCard({ snapshot, onWithdraw }: { snapshot: LiquiditySnapshot; 
                       <button
                         type="button"
                         onClick={() => onWithdraw(r)}
-                        disabled={toChartValue(r.availableBalance) <= 0}
+                        // On Arc the gas buffer can't be sent, so go by what Max would allow.
+                        disabled={maxWithdrawable(r.chain, r.tokenSymbol, r.availableBalance) === "0"}
                         aria-label={`Withdraw ${r.tokenSymbol} on ${r.chain}`}
                         className="rounded-lg border border-cowry-border px-2 py-1 text-xs font-medium text-white transition hover:border-cowry-green hover:text-cowry-green disabled:cursor-not-allowed disabled:opacity-40"
                       >
@@ -572,6 +574,13 @@ export default function LiquidityPage() {
 
   const [withdrawing, setWithdrawing] = useState<InventoryRow | null>(null);
   const [withdrawRefresh, setWithdrawRefresh] = useState(0);
+  // The open dialog follows refreshes: look its row up in the latest snapshot,
+  // so Available and Max never offer more than the backend now has.
+  const withdrawRow = withdrawing
+    ? (data?.companyInventory.find(
+        (r) => r.chain === withdrawing.chain && r.tokenSymbol === withdrawing.tokenSymbol,
+      ) ?? withdrawing)
+    : null;
 
   const totalInventory = data
     ? data.companyInventory.reduce((sum, r) => sum + toChartValue(r.availableBalance), 0)
@@ -734,9 +743,9 @@ export default function LiquidityPage() {
 
       <WithdrawalHistory refreshKey={withdrawRefresh} />
 
-      {withdrawing ? (
+      {withdrawRow ? (
         <WithdrawDialog
-          row={withdrawing}
+          row={withdrawRow}
           onClose={() => setWithdrawing(null)}
           onDone={() => {
             // Inventory just changed: refresh the figures and the history.

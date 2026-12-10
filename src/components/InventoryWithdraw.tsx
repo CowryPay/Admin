@@ -27,7 +27,6 @@ import {
   ARC_GAS_BUFFER,
   type OutcomeTone,
 } from "@/lib/companyWithdraw";
-import { formatUsd } from "@/lib/decimal";
 import { explorerUrlFor, truncateHash } from "@/lib/explorer";
 
 /*
@@ -93,7 +92,10 @@ export function WithdrawDialog({
   onClose,
   onDone,
 }: {
-  /** The inventory row the Withdraw button was pressed on: fixes chain and token. */
+  /**
+   * The inventory row the Withdraw button was pressed on: fixes chain and token.
+   * Pass the row from the latest snapshot, so Available and Max follow page refreshes.
+   */
   row: InventoryRow;
   onClose: () => void;
   /** Called once a request got an answer that may have moved stock, so the page refreshes. */
@@ -202,7 +204,9 @@ export function WithdrawDialog({
       aria-labelledby="withdraw-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
+        // Only the result step closes on a backdrop click: on the form and
+        // confirm steps a stray click would throw away the address, memo and PIN.
+        if (e.target === e.currentTarget && step === "result") onClose();
       }}
     >
       <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-cowry-border bg-cowry-card p-5">
@@ -488,7 +492,7 @@ export function WithdrawalHistory({ refreshKey }: { refreshKey: number }) {
                   <Td className="text-cowry-muted">{new Date(w.createdAt).toLocaleString()}</Td>
                   <Td className="capitalize text-white">{w.chain}</Td>
                   <Td align="right" numeric className="text-white">
-                    {formatUsd(w.amount)} <span className="text-cowry-muted">{w.tokenSymbol}</span>
+                    {w.amount} <span className="text-cowry-muted">{w.tokenSymbol}</span>
                   </Td>
                   <Td>
                     {w.toAddress ? (

@@ -66,5 +66,11 @@ test("each withdraw status maps to the right outcome", () => {
   assert.equal(failed.tone, "critical");
   assert.equal(failed.canRetryWithNewReference, true);
   assert.match(failed.text, /insufficient gas/);
+
+  const odd = outcomeFor({ ...base, status: "PENDING_REVIEW" } as unknown as CompanyWithdrawResult);
+  assert.equal(odd.tone, "warning");
+  assert.equal(odd.canRetryWithNewReference, false, "an unknown status must never offer a retry");
+  assert.match(odd.title, /PENDING_REVIEW/);
+  assert.match(odd.text, /[Cc]heck the chain/);
   assert.match(failed.text, /new reference/);
 });
